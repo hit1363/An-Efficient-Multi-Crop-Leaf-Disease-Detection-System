@@ -1,7 +1,7 @@
 [project]
 name = "an-efficient-multi-crop-leaf-disease-detection-system"
 version = "0.1.0"
-description = "Add your description here"
+description = "Lightweight, offline-capable multi-crop leaf disease classification optimized for mobile deployment. The benchmark harmonizes 67 labels and compares Keras mobile classifiers using TensorFlow Lite export and CPU proxy measurements"
 readme = "README.md"
 # Lowered to 3.10 to ensure TensorFlow and OpenCV compatibility
 requires-python = ">=3.10,<3.13" 
