@@ -7,7 +7,7 @@ Lightweight, offline-capable multi-crop leaf disease classification optimized fo
 - 67 canonical classes (including the explicit `Invalid` class) across 15+ crops
 - MobileNet V1/V2/V3 Small/V3 Large, NASNetMobile, and EfficientNetB0/EfficientNetV2-B0
 - Post-training quantization (dynamic range and full INT8)
-- Flutter app with camera/gallery input and offline inference
+- Flutter app with camera/gallery input and offline inference — companion repo: [multi_crop_disease_detector_app](https://github.com/hit1363/multi_crop_disease_detector_app)
 
 ## Goals
 
@@ -56,12 +56,10 @@ Lightweight, offline-capable multi-crop leaf disease classification optimized fo
 ├── quantization/
 │   └── post_training_quant.py
 ├── models/
-├── flutter_app/
-│   ├── lib/
-│   ├── assets/
-│   └── pubspec.yaml
 └── results/
 ```
+
+The Flutter client is a separate repository: [multi_crop_disease_detector_app](https://github.com/hit1363/multi_crop_disease_detector_app).
 
 ## Quick Start (Local)
 
@@ -69,7 +67,7 @@ Lightweight, offline-capable multi-crop leaf disease classification optimized fo
 
 - Python 3.10+
 - TensorFlow (from requirements.txt)
-- Flutter 3.x (for the mobile app)
+- Flutter 3.x (only for the companion app repo)
 - CUDA-enabled GPU recommended
 
 ### Setup
@@ -251,9 +249,11 @@ Training and quantization use TensorFlow preprocess_input for the selected archi
 
 Set the deployment client's preprocessing mode to match the selected model:
 MobileNet-family models use `mobilenet_v2`-style `[-1, 1]` input, while
-EfficientNetB0 uses raw `[0, 255]` input.
-The checked-in repository does not currently include the Flutter client, so
-the client-side setting must be applied in the deployment project.
+EfficientNetB0 uses raw `[0, 255]` input. The Flutter client lives in the
+[companion app repo](https://github.com/hit1363/multi_crop_disease_detector_app);
+its `lib/services/ml_service_io.dart` already feeds raw `0-255` for the shipped
+EfficientNetB0 model, so switching to a MobileNet-family model means changing
+both the model asset and that preprocessing branch.
 
 ## Labels and Healthy Classes
 
@@ -261,16 +261,27 @@ Labels follow Crop___Disease formatting. Healthy classes are per-crop (e.g., Tom
 
 ## Mobile App
 
+The Flutter client is the separate
+[multi_crop_disease_detector_app](https://github.com/hit1363/multi_crop_disease_detector_app)
+repository:
+
 ```bash
-cd flutter_app
+git clone https://github.com/hit1363/multi_crop_disease_detector_app.git
+cd multi_crop_disease_detector_app
 flutter pub get
 flutter run
 ```
 
-Place your deployed model and labels here:
+The app ships the current export already committed under its own assets:
 
-- flutter_app/assets/models/model.tflite
-- flutter_app/assets/labels/labels.txt
+- `assets/models/efficientnet_b0_20261121_130717.tflite`
+- `assets/labels/labels.txt` (67 labels)
+
+To deploy a new export, copy `models/<arch>_outputs/*.tflite` into the app's
+`assets/models/`, copy `class_names.txt` over `assets/labels/labels.txt`, then
+update `MLService.modelAssetPath` in `lib/services/ml_service_io.dart`. The
+label count must match the model's output classes; the app validates this at
+startup.
 
 ## Dataset Summary
 
