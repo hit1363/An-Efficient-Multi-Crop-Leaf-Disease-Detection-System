@@ -43,7 +43,11 @@ def test_prepare_dataset_writes_benchmark_manifest_files(tmp_path):
     assert taxonomy["expected_class_count"] == EXPECTED_CLASS_COUNT
 
     audit = json.loads((output / "near_duplicate_audit.json").read_text())
-    assert audit == {"status": "not_run", "reason": "exact duplicate audit only"}
+    # The audit runs as part of the build, so the file ships a measurement
+    # instead of the old {"status": "not_run"} placeholder.
+    assert audit["status"] == "completed"
+    assert audit["summary"]["read_errors"] == 0
+    assert audit["counts"]["test"]["total"] == stats["test"]["total"]
 
     manifest = _read_manifest(output)
     assert len(manifest) == stats["processed_total"]
@@ -147,6 +151,7 @@ def test_cli_exposes_no_manifest_and_strict_flags():
     )
     assert result.returncode == 0
     assert "--no-manifest" in result.stdout
+    assert "--skip-audit" in result.stdout
     assert "--strict" in result.stdout
 
 
@@ -249,3 +254,49 @@ def test_canonical_class_order_handles_aliases_and_unknown_labels():
         "UnknownCrop___X",
     ]
 
+
+def test_build_reports_cross_split_duplicates(tmp_path):
+    """A duplicate-heavy class must show up in the build's own audit.
+
+    This is the disclosure the thesis leans on: the audit has to run against the
+    tree training reads, so a rebuild cannot ship an unmeasured tree.
+    """
+    from dataset.prepare_data import save_dataset_info
+
+    raw = tmp_path / "raw"
+    _make_raw_tree(raw, images_per_class=3)
+
+    duplicate_class = CANONICAL_CLASSES[5]
+    duplicate_dir = raw / duplicate_class
+    for image_index in range(2):
+        payload = (duplicate_dir / f"sample_{image_index}.png").read_bytes()
+        for copy_index in range(12):
+            (duplicate_dir / f"copy_{image_index}_{copy_index:02d}.png").write_bytes(
+                payload
+            )
+
+    output = tmp_path / "processed"
+    stats = prepare_dataset(raw, output, write_manifest=True)
+    save_dataset_info(stats, output, 42)
+
+    audit = json.loads((output / "near_duplicate_audit.json").read_text())
+    assert audit["status"] == "completed"
+    assert audit["summary"]["exact_duplicate_pairs"] > 0
+    assert audit["summary"]["images_in_exact_duplicate_groups"] > 0
+    assert audit["exact_duplicates_across_splits"]
+
+    info = json.loads((output / "dataset_info.json").read_text())
+    assert info["near_duplicate_audit"]["exact_duplicate_pairs"] > 0
+
+
+def test_skip_audit_is_recorded_not_silent(tmp_path):
+    """--skip-audit must leave a reason behind rather than a stale measurement."""
+    raw = tmp_path / "raw"
+    output = tmp_path / "processed"
+    _make_raw_tree(raw)
+
+    prepare_dataset(raw, output, write_manifest=True, include_audit=False)
+
+    audit = json.loads((output / "near_duplicate_audit.json").read_text())
+    assert audit["status"] == "skipped"
+    assert "skip-audit" in audit["reason"]

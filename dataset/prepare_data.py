@@ -31,6 +31,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 try:
+    from .audit_splits import audit_dataset
     from .taxonomy import (
         CANONICAL_CLASSES,
         EXPECTED_CLASS_COUNT,
@@ -38,6 +39,7 @@ try:
         taxonomy_document,
     )
 except ImportError:
+    from audit_splits import audit_dataset
     from taxonomy import (
         CANONICAL_CLASSES,
         EXPECTED_CLASS_COUNT,
@@ -61,6 +63,9 @@ IMAGE_EXTENSIONS = {
 }
 SPLITS = ("train", "val", "test")
 MIN_IMAGES_PER_CLASS = 3
+# 64-bit perceptual hashes within this Hamming distance count as near-duplicates
+# across splits; matches dataset/audit_splits.py's default.
+NEAR_DUPLICATE_DISTANCE = 8
 PROGRESS_INTERVAL = 2000
 
 
@@ -159,11 +164,40 @@ def _write_validation_report(output_dir: Path, report: dict):
     return report_path
 
 
-def _write_manifest_files(output_dir, manifest_rows, class_names):
+def _near_duplicate_audit(output_dir: Path, include_audit=True):
+    """Audit the tree that was just written; never discard the build for it.
+
+    A raised audit error must not abort a build whose split tree is already
+    complete (strict mode deletes the output on any exception), so the failure
+    is recorded in the report instead.
+    """
+    if not include_audit:
+        return {"status": "skipped", "reason": "disabled with --skip-audit"}
+    try:
+        report = audit_dataset(output_dir, NEAR_DUPLICATE_DISTANCE)
+    except Exception as error:  # noqa: BLE001
+        print(f"[prepare_data] near-duplicate audit failed: {error}", flush=True)
+        return {"status": "failed", "reason": str(error)}
+
+    report["status"] = "completed"
+    summary = report["summary"]
+    print(
+        f"[prepare_data] near-duplicate audit: {summary['exact_duplicate_pairs']} "
+        f"exact pair(s), {summary['near_duplicate_candidates']} near pair(s) at "
+        f"hamming <= {NEAR_DUPLICATE_DISTANCE}",
+        flush=True,
+    )
+    return report
+
+
+def _write_manifest_files(
+    output_dir, manifest_rows, class_names, include_audit=True
+):
     """Write the benchmark manifest files next to the split tree.
 
     Shapes match what training/utils.py (validate_dataset_splits,
-    load_benchmark_class_names) and training/compare_models.py consume.
+    load_benchmark_class_names) and training/compare_models.py consume. Returns
+    the near-duplicate audit summary so dataset_info.json can cite it.
     """
     output_dir = Path(output_dir)
     with (output_dir / "split_manifest.csv").open("w", newline="", encoding="utf-8") as handle:
@@ -176,14 +210,13 @@ def _write_manifest_files(output_dir, manifest_rows, class_names):
     (output_dir / "taxonomy.json").write_text(
         json.dumps(taxonomy_document(), indent=2, sort_keys=True), encoding="utf-8"
     )
+    audit = _near_duplicate_audit(output_dir, include_audit)
     (output_dir / "near_duplicate_audit.json").write_text(
-        json.dumps(
-            {"status": "not_run", "reason": "exact duplicate audit only"},
-            indent=2,
-        ),
+        json.dumps(audit, indent=2, sort_keys=True),
         encoding="utf-8",
     )
     print(f"Manifest files written to: {output_dir}")
+    return audit.get("summary")
 
 
 def process_and_save_image(src_path: Path, dst_path: Path, target_size=224):
@@ -292,6 +325,7 @@ def prepare_dataset(
     max_per_class=DEFAULT_MAX_PER_CLASS,
     write_manifest=True,
     strict=False,
+    include_audit=True,
 ):
     """Select up to max_per_class per class, split, and resize/crop images.
 
@@ -344,6 +378,7 @@ def prepare_dataset(
             target_size,
             max_per_class,
             write_manifest=write_manifest,
+            include_audit=include_audit,
         )
 
     # Clear old output directory to prevent stale files
@@ -454,7 +489,9 @@ def prepare_dataset(
         # Canonical order (Invalid last, per dataset.taxonomy.CANONICAL_CLASSES)
         # so the manifest matches the order training/compare_models consume.
         class_names = list(CANONICAL_CLASSES)
-        _write_manifest_files(output_dir, manifest_rows, class_names)
+        stats["near_duplicate_audit"] = _write_manifest_files(
+            output_dir, manifest_rows, class_names, include_audit
+        )
 
     return stats
 
@@ -467,6 +504,7 @@ def _prepare_dataset_strict(
     target_size,
     max_per_class,
     write_manifest=True,
+    include_audit=True,
 ):
     """Strict benchmark build: validate a flat or split source tree, then write.
 
@@ -640,8 +678,8 @@ def _prepare_dataset_strict(
         report["degenerate_classes"] = degenerate
 
         if write_manifest:
-            _write_manifest_files(
-                output_dir, manifest_rows, list(CANONICAL_CLASSES)
+            stats["near_duplicate_audit"] = _write_manifest_files(
+                output_dir, manifest_rows, list(CANONICAL_CLASSES), include_audit
             )
             save_dataset_info(stats, output_dir, seed)
         else:
@@ -742,6 +780,8 @@ def save_dataset_info(stats, output_dir, seed):
             "centering": [0.5, 0.5],
         },
     }
+    if stats.get("near_duplicate_audit") is not None:
+        info["near_duplicate_audit"] = stats["near_duplicate_audit"]
     if "exact_duplicates_kept" in stats:
         info["exact_duplicates_kept"] = stats["exact_duplicates_kept"]
         info["unique_source_images"] = stats["unique_source_images"]
@@ -792,6 +832,12 @@ def main():
         "and near_duplicate_audit.json next to the split tree",
     )
     parser.add_argument(
+        "--skip-audit",
+        action="store_true",
+        help="Skip the near-duplicate audit (it re-hashes and perceptual-hashes "
+        "every written image, which is the slowest step of a full rebuild)",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Enforce benchmark gates: reject unknown labels and cross-label "
@@ -823,6 +869,7 @@ def main():
         max_per_class=args.max_per_class,
         write_manifest=not args.no_manifest,
         strict=args.strict,
+        include_audit=not args.skip_audit,
     )
     print_statistics(stats)
     if not args.strict:

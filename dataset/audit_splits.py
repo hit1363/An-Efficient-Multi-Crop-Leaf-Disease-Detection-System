@@ -115,6 +115,12 @@ def audit_dataset(
 
     data_dir = Path(data_dir).resolve()
 
+    # Report paths relative to data_dir: the report ships next to
+    # split_manifest.csv (which is relative), and absolute paths leak the
+    # build machine into a published dataset.
+    def _rel(path):
+        return Path(path).relative_to(data_dir).as_posix()
+
     report = {
         "data_dir": str(data_dir),
         "class_names": {},
@@ -162,7 +168,7 @@ def audit_dataset(
                     report["exact_duplicates_across_splits"].append(
                         {
                             "first": earlier["path"],
-                            "duplicate": str(path),
+                            "duplicate": _rel(path),
                         }
                     )
                 else:
@@ -171,7 +177,7 @@ def audit_dataset(
             record = {
                 "split": split,
                 "class": class_name,
-                "path": str(path),
+                "path": _rel(path),
                 "sha256": digest,
             }
             exact_index[digest].append(record)
@@ -193,7 +199,7 @@ def audit_dataset(
                     report["near_duplicate_candidates_across_splits"].append(
                         {
                             "first": previous["path"],
-                            "duplicate_candidate": str(path),
+                            "duplicate_candidate": _rel(path),
                             "hamming_distance": distance,
                         }
                     )
@@ -202,7 +208,7 @@ def audit_dataset(
 
             perceptual_index.add(image_hash, record)
         except (OSError, ValueError) as error:
-            report["errors"].append({"path": str(path), "error": str(error)})
+            report["errors"].append({"path": _rel(path), "error": str(error)})
 
     for records in exact_index.values():
         split_names = {record["split"] for record in records}
@@ -226,6 +232,8 @@ def audit_dataset(
         "read_errors": len(report["errors"]),
         "duplicate_report_truncated": report["duplicate_report_truncated"],
     }
+    # Same key prepare_data.py writes, so a CLI run and a build report match.
+    report["status"] = "completed"
 
     return report
 
@@ -267,7 +275,7 @@ def main():
         include_near_duplicates=not args.no_near_duplicates,
     )
 
-    serialized = json.dumps(report, indent=2)
+    serialized = json.dumps(report, indent=2, sort_keys=True)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(serialized + "\n", encoding="utf-8")
